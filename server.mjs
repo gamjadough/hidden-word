@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } from '
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
+import { gunzipSync } from 'node:zlib';
 import { createGame } from './engine.mjs';
 
 const root = fileURLToPath(new URL('./', import.meta.url));
@@ -21,9 +22,10 @@ try {
   const bin = readFileSync(join(data, 'vectors.bin'));
   const vectorData = new Float32Array(bin.buffer, bin.byteOffset, bin.length / 4);
   const dictionary = JSON.parse(readFileSync(join(data, 'lexicon.json'), 'utf8'));
+  const nounWords = JSON.parse(gunzipSync(readFileSync(join(data, 'noun-index.json.gz'))).toString('utf8'));
   const curated = existsSync(join(data, 'nouns.txt')) ? readFileSync(join(data, 'nouns.txt'), 'utf8').trim().split(/\s+/) : model.nouns;
   const previous = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : null;
-  game = createGame({model, vectorData, dictionary, curated, previous, randomInt, onSave(next) {
+  game = createGame({model, vectorData, dictionary, curated, nounWords, previous, randomInt, onSave(next) {
     writeFileSync(statePath + '.tmp', JSON.stringify(next));
     renameSync(statePath + '.tmp', statePath);
   }});

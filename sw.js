@@ -1,4 +1,4 @@
-const VERSION = 'hidden-word-shell-v3-20261222';
+const VERSION = 'hidden-word-shell-v4-rules-20261222';
 const root = new URL('./', self.location.href);
 const shell = ['./', './index.html', './public/style.css', './public/app.js', './worker.mjs', './engine.mjs', './lexicon-core.mjs'].map(path => new URL(path, root).href);
 self.addEventListener('install', event => {

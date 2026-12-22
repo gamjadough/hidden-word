@@ -170,5 +170,13 @@ export function createLexicon(data, vectorFor) {
   function meaningVectors(word) {
     return sensesFor(word).map(sense => features(sense).embedding).filter(Boolean);
   }
-  return { has, compare, meaningVectors, metadata: { words: Object.keys(entries).length, senses: senseCount, relations: Object.values(data.relationCounts).reduce((a, b) => a + b, 0), relationCounts: data.relationCounts } };
+  function relatedWords(word) {
+    const result = new Set();
+    for (const [, terms, , links] of sensesFor(word)) {
+      for (const [type, , target] of links) if (type === 's' || type === 'a' || type === 'v' || type === 'h' || type === 'l') result.add(target);
+      for (const term of terms) if (!genericGenus.has(term)) result.add(term);
+    }
+    return [...result];
+  }
+  return { has, compare, meaningVectors, relatedWords, metadata: { words: Object.keys(entries).length, senses: senseCount, relations: Object.values(data.relationCounts).reduce((a, b) => a + b, 0), relationCounts: data.relationCounts } };
 }

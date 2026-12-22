@@ -6,7 +6,7 @@ Windows PC에서 한국어 숨은 단어를 선정하고 힌트 유사도를 계
 
 [온라인에서 바로 플레이](https://gamjadough.github.io/hidden-word/)
 
-이 웹 버전은 Node.js 서버 없이 브라우저의 Web Worker에서 모든 유사도를 계산합니다. 처음 실행할 때 압축된 모델 약 87MB를 내려받아 준비하며, 브라우저 저장 공간이 허용되는 경우 이후 오프라인으로도 이용할 수 있습니다. 진행 기록은 해당 브라우저의 로컬 저장소에 저장됩니다. 외부 AI API 호출 및 참가자 정보 수집은 없습니다. 교육용 비공식 팬 프로젝트로 방송 및 제작사와 관련이 없습니다.
+이 웹 버전은 Node.js 서버 없이 브라우저의 Web Worker에서 모든 유사도를 계산합니다. 처음 실행할 때 압축된 모델 약 88MB를 내려받아 준비하며, 브라우저 저장 공간이 허용되는 경우 이후 오프라인으로도 이용할 수 있습니다. 진행 기록은 해당 브라우저의 로컬 저장소에 저장됩니다. 외부 AI API 호출 및 참가자 정보 수집은 없습니다. 교육용 비공식 팬 프로젝트로 방송 및 제작사와 관련이 없습니다.
 
 ## 실행 방법
 
@@ -19,13 +19,15 @@ Windows PC에서 한국어 숨은 단어를 선정하고 힌트 유사도를 계
 
 ## 힌트 규칙
 
-- 기본 3회까지 유사도를 계산합니다.
-- 어느 힌트든 유사도가 95% 이상이면 즉시 힌트 제출이 종료됩니다.
-- 첫 3회 모두 95% 미만이면 추가 기회 1회를 제공합니다. 네 번째 힌트를 제출하면 종료됩니다.
-- 미등록 단어와 중복 힌트는 횟수를 소비하지 않습니다.
+- 한 차수의 힌트 제시 제한 시간은 15분이며 최대 10개의 한글 명사형 힌트를 제시합니다.
+- 어느 힌트든 유사도가 95% 이상이면 즉시 힌트 제시를 종료하고 정답 유추에 들어갑니다.
+- 제한 시간 또는 10개에 도달해도 95% 힌트가 없으면 모델이 미사용 명사 후보 중 가장 높은 점수의 힌트를 자동 공개합니다. 자동 후보는 게임용 명사, 벡터의 가까운 명사와 우리말샘 관련 명사로 구성합니다.
+- 유추 단계는 5분입니다. 참가자들이 대면으로 답안을 동시에 공개하고, 진행자가 정답자 유무를 입력합니다. 단어를 직접 입력해 정답 판정할 수도 있습니다.
+- 정답자가 있으면 현재 문제를 종료합니다. 정답자가 없으면 다음 차수로 넘어가며, 3차까지 진행할 수 있습니다. 이전 차수의 힌트가 기록에 남습니다.
+- 미등록 단어, 숨은 단어 자체 및 중복 힌트는 횟수를 소비하지 않습니다.
 - 다른 문제를 선택할 때 이미 사용한 정답은 후보에서 제외됩니다. 사용 기록 초기화 버튼으로 이 기록을 지울 수 있습니다.
 
-방송에서 알려진 95% 즉시 종료 기준을 적용했고, 기본 3회 및 추가 1회는 이 로컬 앱의 맞춤 규칙입니다. [방송 게임 규칙 정리](https://namu.moe/w/%EB%8D%B0%EB%B8%94%EC%8A%A4%20%ED%94%8C%EB%9E%9C%3A%20%EB%8D%B0%EB%93%9C%20%EC%96%B4%EA%B2%8C%EC%9D%B8/5%EC%9D%BC%EC%B0%A8)
+공개된 방송 규칙을 대면 진행용 단일 화면으로 적용했습니다. 참가자 등록, 피스 및 승점 관리는 대면 진행자가 담당합니다. [넷플릭스 공식 영상](https://www.youtube.com/watch?v=AsKCfMrpMiU) · [방송 게임 규칙 정리](https://namu.moe/w/%EB%8D%B0%EB%B8%94%EC%8A%A4%20%ED%94%8C%EB%9E%9C%3A%20%EB%8D%B0%EB%93%9C%20%EC%96%B4%EA%B2%8C%EC%9D%B8/5%EC%9D%BC%EC%B0%A8)
 
 ## 최초 모델 준비
 
@@ -33,7 +35,7 @@ Windows PC에서 한국어 숨은 단어를 선정하고 힌트 유사도를 계
 
 모델을 새로 준비하려면 인터넷 연결 상태에서 `모델준비.bat`을 실행합니다. fastText 공식 한국어 텍스트 모델 `cc.ko.300.vec.gz`를 스트리밍하여 한글 단일 어휘 60,000개를 추출합니다. 원본 파일이 있다면 `node prepare-model.mjs C:\경로\cc.ko.300.vec.gz`로 준비할 수 있습니다.
 
-어휘 관계 사전을 다시 만들려면 Python 3와 [국립국어원 공개 XML 사본 ZIP](https://codeload.github.com/spellcheck-ko/korean-dict-nikl/zip/refs/heads/master)이 필요합니다. ZIP을 내려받아 `python prepare-lexicon.py C:\경로\korean-dict-nikl-master.zip`을 실행합니다. `data/lexicon.json`이 생성된 뒤 서버를 다시 시작하세요. 게임에 Python이나 원본 ZIP이 필요하지 않습니다.
+어휘 관계 사전을 다시 만들려면 Python 3와 [국립국어원 공개 XML 사본 ZIP](https://codeload.github.com/spellcheck-ko/korean-dict-nikl/zip/refs/heads/master)이 필요합니다. ZIP을 내려받아 `python prepare-lexicon.py C:\경로\korean-dict-nikl-master.zip`과 `python prepare-nouns.py C:\경로\korean-dict-nikl-master.zip`을 실행합니다. `data/lexicon.json`과 `data/noun-index.json.gz`가 생성된 뒤 서버를 다시 시작하세요. 게임에 Python이나 원본 ZIP이 필요하지 않습니다.
 
 ## 유사도 계산 방식
 
@@ -66,9 +68,9 @@ fastText 한국어 300차원 단어 벡터를 L2 정규화하여 float32로 저�
 - [공식 한국어 벡터](https://dl.fbaipublicfiles.com/fasttext/vectors-crawl/cc.ko.300.vec.gz).
 - [Creative Commons Attribution-ShareAlike 3.0 Unported](https://creativecommons.org/licenses/by-sa/3.0/). 가공 벡터 `data/model.json`과 `data/vectors.bin`도 동일 라이선스입니다. 가공 내용은 한글 어휘 추출, L2 정규화 및 float32 저장입니다.
 - Grave, E., Bojanowski, P., Gupta, P., Joulin, A. 및 Mikolov, T. (2018). [Learning Word Vectors for 157 Languages](https://arxiv.org/abs/1802.06893). LREC 2018.
-- 국립국어원 [우리말샘](https://opendict.korean.go.kr/) 2026-06-02 내려받기 XML을 [spellcheck-ko/korean-dict-nikl](https://github.com/spellcheck-ko/korean-dict-nikl) 공개 저장소에서 입수했습니다. 가공한 `data/lexicon.json`은 [CC BY-SA 2.0 KR](https://creativecommons.org/licenses/by-sa/2.0/kr/)로 제공됩니다. 일반어의 뜻풀이에서 단어 및 뜻 번호를 추출하고 어휘 관계를 정규화했습니다. 예문 및 미디어는 포함하지 않았습니다.
+- 국립국어원 [우리말샘](https://opendict.korean.go.kr/) 2026-06-02 내려받기 XML을 [spellcheck-ko/korean-dict-nikl](https://github.com/spellcheck-ko/korean-dict-nikl) 공개 저장소에서 입수했습니다. 가공한 `data/lexicon.json.gz`와 `data/noun-index.json.gz`은 [CC BY-SA 2.0 KR](https://creativecommons.org/licenses/by-sa/2.0/kr/)로 제공됩니다. 일반어의 뜻풀이에서 단어 및 뜻 번호와 명사형 여부를 추출하고 어휘 관계를 정규화했습니다. 예문 및 미디어는 포함하지 않았습니다.
 - `data/nouns.txt`는 게임용으로 작성한 일상 명사 목록입니다.
 
 ## 테스트
 
-`node unpack-model.mjs`로 모델을 먼저 해제하고 `node test.mjs`로 임시 게임 상태를 생성하여 후보 선정, 중복 방지, 미등록 단어, 기본 3회, 추가 1회, 95% 종료, 정확 일치 100%, 유사도 일관성 및 서버 재시작 복구를 검증합니다.
+`node test.mjs`로 모델 및 새 규칙을 검증합니다. 후보 선정, 중복 방지, 미등록 단어, 10개 제한, 15분 힌트 시간, 자동 힌트, 95% 종료, 5분 정답 추리, 최대 3차 전환 및 진행 상태 복구를 확인합니다.
