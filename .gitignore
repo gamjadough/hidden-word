@@ -1,0 +1,8 @@
+data/game.json
+data/game.json.tmp
+data/host-key.txt
+data/model.json
+data/vectors.bin
+data/lexicon.json
+data/*.tmp
+__pycache__/
