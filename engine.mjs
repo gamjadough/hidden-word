@@ -1,3 +1,5 @@
+import { calibrateUsage } from './usage-calibration.mjs';
+import { createUsageAssociations } from './usage-core.mjs';
 import { calibrateContext } from './context-calibration.mjs';
 import { calibrate } from './calibration.mjs';
 import { createEnglishSemantics } from './semantic-core.mjs';
@@ -6,12 +8,13 @@ import { createLexicon } from './lexicon-core.mjs';
 const clean = value => String(value ?? '').trim().normalize('NFC');
 const HINT_LIMIT = 10, END_SCORE = 95, MAX_STAGES = 3;
 const HINT_TIME = 15 * 60 * 1000, GUESS_TIME = 5 * 60 * 1000;
-const SCORE_VERSION = 5;
+const SCORE_VERSION = 6;
 const empty = () => ({ version: 3, scoreVersion: SCORE_VERSION, phase: 'choosing', used: [], candidates: [], answer: null, hints: [], stage: 1, deadline: null, hintOutcome: null, result: null, guesses: [] });
 
-export function createGame({model, vectorData, dictionary, curated, nounWords, englishTerms, englishData, senseContext, previous, onSave = () => {}, randomInt = randomIndex, now = Date.now}) {
+export function createGame({model, vectorData, dictionary, curated, nounWords, englishTerms, englishData, senseContext, usageData, previous, onSave = () => {}, randomInt = randomIndex, now = Date.now}) {
   if (vectorData.length !== model.words.length * model.dimension) throw Error('벡터 파일 크기 오류');
   const english = createEnglishSemantics(englishTerms, englishData, senseContext, vectorData, word => lookup.has(word) ? embeddingFor(word) : null);
+  const usage = createUsageAssociations(usageData, word => lookup.has(word) ? embeddingFor(word) : null);
   const lookup = new Map(model.words.map((word,index) => [word,index]));
   const lexicon = createLexicon(dictionary, word => {
     const index = lookup.get(word);
@@ -186,9 +189,12 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, e
       context = {base:scoreFromRank(Math.sqrt(rankA * rankB)), cosine, rankA, rankB};
     } else context = definitionContext(answer, hint);
     const analysis = {...context,...lexicon.analyze(answer, hint, context.base),
-      bothVectors:lookup.has(answer)&&lookup.has(hint), ...english(answer,hint), ...neighborEvidence(answer,hint)};
+      bothVectors:lookup.has(answer)&&lookup.has(hint), ...english(answer,hint), ...neighborEvidence(answer,hint), ...usage(answer,hint)};
     const previousScore=calibrate(analysis.englishDirect ? analysis : {...analysis,englishMax:0,englishMean:0,englishKnown:false});
-    return {...analysis, uncalibratedScore:analysis.score, previousScore, score:calibrateContext(analysis,previousScore)};
+    const contextUncapped=calibrateContext(analysis,previousScore,true);
+    const contextScore=calibrateContext(analysis,previousScore);
+    const score=calibrateUsage(analysis,contextScore,contextUncapped);
+    return {...analysis, uncalibratedScore:analysis.score, previousScore, contextScore, contextUncapped, score};
   }
   function compare(answer,hint) {return evaluate(answer,hint).score;}
   if (model && state.scoreVersion !== SCORE_VERSION) {
@@ -239,7 +245,8 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, e
       ...close.slice(0,48).map(([word]) => word),
       ...semantic.slice(0,32).map(({word}) => word),
       ...lexical.slice(0,32).map(({word}) => word),
-      ...lexicon.relatedWords(answer)
+      ...lexicon.relatedWords(answer),
+      ...usage.relatedWords(answer)
     ])].filter(word => validNoun(word) && !excluded.has(word) && useful(word));
     if (!pool.length && eligible.length) pool.push(eligible[0]);
     let best = null;

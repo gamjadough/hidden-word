@@ -12,8 +12,9 @@ const nounWords = JSON.parse(gunzipSync(read('noun-index.json.gz')));
 const englishTerms = JSON.parse(gunzipSync(read('english-terms.json.gz')));
 const englishData = new Int8Array(gunzipSync(read('numberbatch-context.bin.gz')));
 const senseContext = JSON.parse(gunzipSync(read('sense-context.json.gz')));
+const usageData = JSON.parse(gunzipSync(read('usage-associations.json.gz')));
 let time = 1_000_000;
-const create = previous => createGame({model, vectorData, dictionary, nounWords, englishTerms, englishData, senseContext, curated:read('nouns.txt').toString().trim().split(/\s+/), now:()=>time, previous});
+const create = previous => createGame({model, vectorData, dictionary, nounWords, englishTerms, englishData, senseContext, usageData, curated:read('nouns.txt').toString().trim().split(/\s+/), now:()=>time, previous});
 let game = create();
 const run = (action, payload={}) => {game.action(action,payload);return game.view();};
 const hint = word => run('hint',{word});
@@ -68,8 +69,8 @@ for (const section of ['practice','round1','round2']) {
   }
 }
 assert.equal(count,74);
-assert(absoluteError/count<=9.3);
-assert(thresholdMatches>=62);
+assert(absoluteError/count<=5.75);
+assert(thresholdMatches>=65);
 assert.equal(game.evaluate('사과','사과').score,100);
 assert.throws(()=>game.evaluate('사과','ㄱㄱㄱ'));
 console.log('PASS: 방송 74개 조합 평균 절대 오차', (absoluteError/count).toFixed(2), '95% 판정', thresholdMatches+'/'+count);
@@ -80,3 +81,12 @@ assert(game.evaluate('기차','치약').score<20);
 assert(game.evaluate('눈물','버스').score<20);
 assert(game.evaluate('우비','비옷').score>=95);
 console.log('PASS: 무관한 단어 감점 및 관련 명사 확인');
+
+assert.equal(game.evaluate('영화관','데이트').score,88.1);
+assert.equal(game.evaluate('영화관','데이트코스').score,84.6);
+assert.equal(game.evaluate('영화관','티켓').score,91);
+assert.equal(game.evaluate('목욕탕','각질').score,74.5);
+assert.equal(game.evaluate('우비','소설').score,9.1);
+assert(game.evaluate('사과','먼저').score<30);
+assert(game.evaluate('사과','냉장고').score<95);
+console.log('PASS: 실제 용례의 간접 관계와 무관 단어 보호');

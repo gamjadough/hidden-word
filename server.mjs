@@ -26,9 +26,10 @@ try {
   const englishTerms = JSON.parse(gunzipSync(readFileSync(join(data, 'english-terms.json.gz'))));
   const englishData = new Int8Array(gunzipSync(readFileSync(join(data, 'numberbatch-context.bin.gz'))));
   const senseContext = JSON.parse(gunzipSync(readFileSync(join(data, 'sense-context.json.gz'))));
+  const usageData = JSON.parse(gunzipSync(readFileSync(join(data, 'usage-associations.json.gz'))));
   const curated = existsSync(join(data, 'nouns.txt')) ? readFileSync(join(data, 'nouns.txt'), 'utf8').trim().split(/\s+/) : model.nouns;
   const previous = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : null;
-  game = createGame({model, vectorData, dictionary, curated, nounWords, englishTerms, englishData, senseContext, previous, randomInt, onSave(next) {
+  game = createGame({model, vectorData, dictionary, curated, nounWords, englishTerms, englishData, senseContext, usageData, previous, randomInt, onSave(next) {
     writeFileSync(statePath + '.tmp', JSON.stringify(next));
     renameSync(statePath + '.tmp', statePath);
   }});

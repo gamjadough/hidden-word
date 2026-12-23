@@ -22,13 +22,13 @@ async function asset(name, format) {
 
 async function initialize(previous) {
   self.postMessage({ progress: '단어 벡터와 사전을 다운로드하고 있습니다. 잠시 기다려 주세요.' });
-  const [model, binary, dictionary, nouns, nounWords, englishTerms, englishBinary, senseContext] = await Promise.all([
+  const [model, binary, dictionary, nouns, nounWords, englishTerms, englishBinary, senseContext, usageData] = await Promise.all([
     asset('model.json.gz', 'json'), asset('vectors.bin.gz', 'buffer'),
     asset('lexicon.json.gz', 'json'), asset('nouns.txt', 'text'), asset('noun-index.json.gz', 'json'),
-    asset('english-terms.json.gz','json'), asset('numberbatch-context.bin.gz','buffer'), asset('sense-context.json.gz','json')
+    asset('english-terms.json.gz','json'), asset('numberbatch-context.bin.gz','buffer'), asset('sense-context.json.gz','json'), asset('usage-associations.json.gz','json')
   ]);
   self.postMessage({ progress: '어휘 관계와 유사도 모델을 불러오는 중입니다.' });
-  game = createGame({model, vectorData: new Float32Array(binary), dictionary, curated: nouns.trim().split(/\s+/), nounWords, englishTerms, englishData:new Int8Array(englishBinary), senseContext, previous});
+  game = createGame({model, vectorData: new Float32Array(binary), dictionary, curated: nouns.trim().split(/\s+/), nounWords, englishTerms, englishData:new Int8Array(englishBinary), senseContext, usageData, previous});
 }
 let requests = Promise.resolve();
 self.addEventListener('message', event => {
