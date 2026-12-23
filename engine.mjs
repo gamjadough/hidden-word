@@ -1,3 +1,4 @@
+import { calibrateContext } from './context-calibration.mjs';
 import { calibrate } from './calibration.mjs';
 import { createEnglishSemantics } from './semantic-core.mjs';
 import { createLexicon } from './lexicon-core.mjs';
@@ -5,12 +6,12 @@ import { createLexicon } from './lexicon-core.mjs';
 const clean = value => String(value ?? '').trim().normalize('NFC');
 const HINT_LIMIT = 10, END_SCORE = 95, MAX_STAGES = 3;
 const HINT_TIME = 15 * 60 * 1000, GUESS_TIME = 5 * 60 * 1000;
-const SCORE_VERSION = 4;
+const SCORE_VERSION = 5;
 const empty = () => ({ version: 3, scoreVersion: SCORE_VERSION, phase: 'choosing', used: [], candidates: [], answer: null, hints: [], stage: 1, deadline: null, hintOutcome: null, result: null, guesses: [] });
 
-export function createGame({model, vectorData, dictionary, curated, nounWords, englishTerms, englishData, previous, onSave = () => {}, randomInt = randomIndex, now = Date.now}) {
+export function createGame({model, vectorData, dictionary, curated, nounWords, englishTerms, englishData, senseContext, previous, onSave = () => {}, randomInt = randomIndex, now = Date.now}) {
   if (vectorData.length !== model.words.length * model.dimension) throw Error('벡터 파일 크기 오류');
-  const english = createEnglishSemantics(englishTerms, englishData);
+  const english = createEnglishSemantics(englishTerms, englishData, senseContext, vectorData, word => lookup.has(word) ? embeddingFor(word) : null);
   const lookup = new Map(model.words.map((word,index) => [word,index]));
   const lexicon = createLexicon(dictionary, word => {
     const index = lookup.get(word);
@@ -68,20 +69,41 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, e
     return 0;
   }
   const similarities = new Map();
+  const neighborhoodSize = 180;
   function similarityDistribution(word) {
     if (similarities.has(word)) return similarities.get(word);
-    const base = vector(word), result = new Float64Array(model.words.length - 1);
+    const base = vector(word), result = new Float64Array(model.words.length-1);
+    const indexed = new Float64Array(model.words.length);
     let index = 0;
     for (let offset = 0; offset < vectorData.length; offset += model.dimension) {
-      if (offset !== base) result[index++] = dot(base, offset);
+      if (offset === base) continue;
+      const value=dot(base,offset);
+      result[index++]=value;
+      indexed[offset/model.dimension]=value;
     }
     result.sort();
+    const cutoff=result[Math.max(0,result.length-neighborhoodSize)];
+    const neighbors=new Map();
+    for(let i=0;i<indexed.length;i++) {
+      if(i!==lookup.get(word) && indexed[i]>=cutoff) neighbors.set(i,indexed[i]);
+    }
+    const distribution={values:result,neighbors};
     if (similarities.size >= 16) similarities.delete(similarities.keys().next().value);
-    similarities.set(word, result);
-    return result;
+    similarities.set(word,distribution);
+    return distribution;
+  }
+  function neighborEvidence(a,b) {
+    if (!lookup.has(a)||!lookup.has(b)) return {neighborOverlap:0,neighborStrength:0};
+    const first=similarityDistribution(a).neighbors, second=similarityDistribution(b).neighbors;
+    let shared=0,strength=0;
+    for (const [id,value] of first) if (second.has(id)) {
+      shared++;
+      strength+=Math.min(value,second.get(id));
+    }
+    return {neighborOverlap:shared/neighborhoodSize,neighborStrength:strength/neighborhoodSize};
   }
   function rankFor(word, cosine) {
-    const values = similarityDistribution(word);
+    const values = similarityDistribution(word).values;
     let low = 0, high = values.length;
     while (low < high) {
       const mid = (low + high) >>> 1;
@@ -164,8 +186,9 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, e
       context = {base:scoreFromRank(Math.sqrt(rankA * rankB)), cosine, rankA, rankB};
     } else context = definitionContext(answer, hint);
     const analysis = {...context,...lexicon.analyze(answer, hint, context.base),
-      bothVectors:lookup.has(answer)&&lookup.has(hint), ...english(answer,hint)};
-    return {...analysis, uncalibratedScore:analysis.score, score:calibrate(analysis)};
+      bothVectors:lookup.has(answer)&&lookup.has(hint), ...english(answer,hint), ...neighborEvidence(answer,hint)};
+    const previousScore=calibrate(analysis.englishDirect ? analysis : {...analysis,englishMax:0,englishMean:0,englishKnown:false});
+    return {...analysis, uncalibratedScore:analysis.score, previousScore, score:calibrateContext(analysis,previousScore)};
   }
   function compare(answer,hint) {return evaluate(answer,hint).score;}
   if (model && state.scoreVersion !== SCORE_VERSION) {
