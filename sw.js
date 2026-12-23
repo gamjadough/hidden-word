@@ -1,4 +1,4 @@
-const VERSION = 'hidden-word-shell-v8-school-timing-20261224';
+const VERSION = 'hidden-word-shell-v9-school-limits-20261224';
 const root = new URL('./', self.location.href);
 const shell = ['./', './index.html', './public/style.css', './public/app.js', './worker.mjs', './engine.mjs', './lexicon-core.mjs', './semantic-core.mjs', './calibration.mjs', './context-calibration.mjs', './usage-core.mjs', './usage-calibration.mjs'].map(path => new URL(path, root).href);
 self.addEventListener('install', event => {

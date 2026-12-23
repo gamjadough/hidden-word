@@ -6,27 +6,38 @@ import { createEnglishSemantics } from './semantic-core.mjs';
 import { createLexicon } from './lexicon-core.mjs';
 
 const clean = value => String(value ?? '').trim().normalize('NFC');
-const HINT_LIMIT = 10, END_SCORE = 95, MAX_STAGES = 3;
-const BROADCAST_TIMES = Object.freeze({ hintSeconds:900, guessSeconds:300 });
-const SCHOOL_TIMES = Object.freeze({ hintSeconds:300, guessSeconds:60 });
+const END_SCORE = 95;
+const BROADCAST_SETTINGS = Object.freeze({ hintSeconds:900, guessSeconds:300, hintLimit:10, maxStages:3 });
+const SCHOOL_SETTINGS = Object.freeze({ hintSeconds:300, guessSeconds:60, hintLimit:10, maxStages:3 });
 const validTime = value => Number.isSafeInteger(value) && value > 0 && value <= Math.floor(Number.MAX_SAFE_INTEGER / 2000);
+const validCount = value => Number.isSafeInteger(value) && value > 0;
 function settingsFor(value) {
-  if (!validTime(value?.hintSeconds) || !validTime(value?.guessSeconds)) return { ...BROADCAST_TIMES };
-  return {hintSeconds:value.hintSeconds, guessSeconds:value.guessSeconds};
+  return {
+    hintSeconds:validTime(value?.hintSeconds) ? value.hintSeconds : BROADCAST_SETTINGS.hintSeconds,
+    guessSeconds:validTime(value?.guessSeconds) ? value.guessSeconds : BROADCAST_SETTINGS.guessSeconds,
+    hintLimit:validCount(value?.hintLimit) ? value.hintLimit : BROADCAST_SETTINGS.hintLimit,
+    maxStages:validCount(value?.maxStages) ? value.maxStages : BROADCAST_SETTINGS.maxStages
+  };
 }
-function checkedSettings(value) {
+function checkedSettings(value, fallback) {
   if (!validTime(value?.hintSeconds) || !validTime(value?.guessSeconds)) {
     throw Error('힌트 제시 시간과 정답 유추 시간을 각각 1초 이상으로 설정해 주세요.');
   }
-  return settingsFor(value);
+  const hintLimit = value.hintLimit ?? fallback.hintLimit;
+  const maxStages = value.maxStages ?? fallback.maxStages;
+  if (!validCount(hintLimit) || !validCount(maxStages)) {
+    throw Error('최대 힌트 횟수와 최대 추리 차수는 각각 1 이상의 정수로 설정해 주세요.');
+  }
+  return {hintSeconds:value.hintSeconds, guessSeconds:value.guessSeconds, hintLimit, maxStages};
 }
 function modeFor(settings) {
-  if (settings.hintSeconds === BROADCAST_TIMES.hintSeconds && settings.guessSeconds === BROADCAST_TIMES.guessSeconds) return 'broadcast';
-  if (settings.hintSeconds === SCHOOL_TIMES.hintSeconds && settings.guessSeconds === SCHOOL_TIMES.guessSeconds) return 'school';
+  const matches = preset => Object.keys(preset).every(key => settings[key] === preset[key]);
+  if (matches(BROADCAST_SETTINGS)) return 'broadcast';
+  if (settings.hintSeconds === SCHOOL_SETTINGS.hintSeconds && settings.guessSeconds === SCHOOL_SETTINGS.guessSeconds) return 'school';
   return 'custom';
 }
 const SCORE_VERSION = 6;
-const empty = (settings = BROADCAST_TIMES) => ({ version: 3, settings:settingsFor(settings), scoreVersion: SCORE_VERSION, phase: 'choosing', used: [], candidates: [], answer: null, hints: [], stage: 1, deadline: null, hintOutcome: null, result: null, guesses: [] });
+const empty = (settings = BROADCAST_SETTINGS) => ({ version: 3, settings:settingsFor(settings), scoreVersion: SCORE_VERSION, phase: 'choosing', used: [], candidates: [], answer: null, hints: [], stage: 1, deadline: null, hintOutcome: null, result: null, guesses: [] });
 
 export function createGame({model, vectorData, dictionary, curated, nounWords, englishTerms, englishData, senseContext, usageData, previous, onSave = () => {}, randomInt = randomIndex, now = Date.now}) {
   if (vectorData.length !== model.words.length * model.dimension) throw Error('벡터 파일 크기 오류');
@@ -294,18 +305,18 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, e
     if (name === 'tick') { advanceExpired(); return; }
     if (advanceExpired() && name === 'hint') return;
     const s = structuredClone(state);
-    if (name === 'new-game') { Object.assign(s, empty(p.settings ? checkedSettings(p.settings) : s.settings)); beginTurn(s); }
+    if (name === 'new-game') { Object.assign(s, empty(p.settings ? checkedSettings(p.settings,s.settings) : s.settings)); beginTurn(s); }
     else if (name === 'next' && s.phase === 'finished') { beginTurn(s); }
-    else if (name === 'draw' && s.phase === 'choosing') { if (p.settings) s.settings = checkedSettings(p.settings); draw(s); }
+    else if (name === 'draw' && s.phase === 'choosing') { if (p.settings) s.settings = checkedSettings(p.settings,s.settings); draw(s); }
     else if (name === 'settings' && s.phase === 'choosing') {
-      if (p.mode === 'broadcast') s.settings = {...BROADCAST_TIMES};
-      else if (p.mode === 'school') s.settings = {...SCHOOL_TIMES};
-      else if (p.mode === 'custom') s.settings = checkedSettings(p);
+      if (p.mode === 'broadcast') s.settings = {...BROADCAST_SETTINGS};
+      else if (p.mode === 'school') s.settings = {...SCHOOL_SETTINGS};
+      else if (p.mode === 'custom') s.settings = checkedSettings(p,s.settings);
       else throw Error('진행 모드를 확인해 주세요.');
     }
     else if (name === 'choose' && s.phase === 'choosing') {
       const word = clean(p.word); requireModel();
-      if (p.settings) s.settings = checkedSettings(p.settings);
+      if (p.settings) s.settings = checkedSettings(p.settings,s.settings);
       if (!validNoun(word)) throw Error('사전에 등록된 한글 명사형 정답을 입력해 주세요.');
       if (s.used.includes(word)) throw Error('이미 사용한 정답입니다. 다른 단어를 선택해 주세요.');
       s.answer = word; s.used.push(word); s.candidates = []; startStage(s, 1);
@@ -318,7 +329,7 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, e
       s.hints.push({ word, score, stage:s.stage, automatic:false });
       const count = s.hints.filter(hint => hint.stage === s.stage && !hint.automatic).length;
       if (score >= END_SCORE) beginGuess(s, 'threshold');
-      else if (count >= HINT_LIMIT) beginGuess(s, 'limit');
+      else if (count >= s.settings.hintLimit) beginGuess(s, 'limit');
     } else if (name === 'guess' && s.phase === 'guessing') {
       const word = clean(p.word);
       if (!word) throw Error('추리한 단어를 입력해 주세요.');
@@ -328,7 +339,7 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, e
     } else if (name === 'guess-result' && s.phase === 'guessing') {
       if (p.correct === true) finish(s, 'correct');
       else if (p.correct === false) {
-        if (s.stage >= MAX_STAGES) finish(s, 'hidden');
+        if (s.stage >= s.settings.maxStages) finish(s, 'hidden');
         else startStage(s, s.stage + 1);
       } else throw Error('정답자 여부를 선택해 주세요.');
     }
@@ -341,7 +352,7 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, e
     const current = hints.filter(hint => hint.stage === stage);
     const submitted = current.filter(hint => !hint.automatic).length;
     const best = current.length ? Math.max(...current.map(h => h.score)) : null;
-    return {phase,candidates,answer,hints,stage,deadline,hintOutcome,result,guesses,settings:{...settings,mode:modeFor(settings)}, usedCount:used.length, limit:HINT_LIMIT, submitted, endScore:END_SCORE, best, remainingHints:phase === 'playing' ? HINT_LIMIT-submitted : 0, remainingMs:deadline ? Math.max(0, deadline-now()) : 0, model:{count:model.count,nouns:candidateWords.length,scoreVersion:SCORE_VERSION,lexicon:lexicon.metadata}};
+    return {phase,candidates,answer,hints,stage,deadline,hintOutcome,result,guesses,settings:{...settings,mode:modeFor(settings)}, usedCount:used.length, limit:settings.hintLimit, maxStages:settings.maxStages, submitted, endScore:END_SCORE, best, remainingHints:phase === 'playing' ? Math.max(0,settings.hintLimit-submitted) : 0, remainingMs:deadline ? Math.max(0, deadline-now()) : 0, model:{count:model.count,nouns:candidateWords.length,scoreVersion:SCORE_VERSION,lexicon:lexicon.metadata}};
   }
   
   return { action, view, evaluate, snapshot: () => structuredClone(state) };

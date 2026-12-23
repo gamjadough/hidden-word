@@ -38,3 +38,9 @@
 .settings-footer button{flex-shrink:0}
 @media(max-width:850px){.secret-stack{order:-1}.secret-slot{height:214px}.secret-slot .candidate{font-size:18px}}
 @media(max-width:550px){.mode-options,.time-settings{grid-template-columns:1fr}.settings-footer{align-items:flex-start}.secret-slot .candidate{font-size:16px}.secret-slot .form-line button{padding:9px 6px}}
+
+.limit-settings{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px}
+.count-input label{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px}
+.count-input input[type=number]{width:100%;min-width:0;background:#101417;border:1px solid #39434a;border-radius:7px;padding:10px 6px;color:var(--ink);font:700 18px 'Segoe UI',system-ui;text-align:center}
+.attempt-progress{margin-top:22px}
+@media(max-width:550px){.limit-settings{grid-template-columns:1fr}}
