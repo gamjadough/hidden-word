@@ -7,9 +7,26 @@ import { createLexicon } from './lexicon-core.mjs';
 
 const clean = value => String(value ?? '').trim().normalize('NFC');
 const HINT_LIMIT = 10, END_SCORE = 95, MAX_STAGES = 3;
-const HINT_TIME = 15 * 60 * 1000, GUESS_TIME = 5 * 60 * 1000;
+const BROADCAST_TIMES = Object.freeze({ hintSeconds:900, guessSeconds:300 });
+const SCHOOL_TIMES = Object.freeze({ hintSeconds:300, guessSeconds:60 });
+const validTime = value => Number.isSafeInteger(value) && value > 0 && value <= Math.floor(Number.MAX_SAFE_INTEGER / 2000);
+function settingsFor(value) {
+  if (!validTime(value?.hintSeconds) || !validTime(value?.guessSeconds)) return { ...BROADCAST_TIMES };
+  return {hintSeconds:value.hintSeconds, guessSeconds:value.guessSeconds};
+}
+function checkedSettings(value) {
+  if (!validTime(value?.hintSeconds) || !validTime(value?.guessSeconds)) {
+    throw Error('힌트 제시 시간과 정답 유추 시간을 각각 1초 이상으로 설정해 주세요.');
+  }
+  return settingsFor(value);
+}
+function modeFor(settings) {
+  if (settings.hintSeconds === BROADCAST_TIMES.hintSeconds && settings.guessSeconds === BROADCAST_TIMES.guessSeconds) return 'broadcast';
+  if (settings.hintSeconds === SCHOOL_TIMES.hintSeconds && settings.guessSeconds === SCHOOL_TIMES.guessSeconds) return 'school';
+  return 'custom';
+}
 const SCORE_VERSION = 6;
-const empty = () => ({ version: 3, scoreVersion: SCORE_VERSION, phase: 'choosing', used: [], candidates: [], answer: null, hints: [], stage: 1, deadline: null, hintOutcome: null, result: null, guesses: [] });
+const empty = (settings = BROADCAST_TIMES) => ({ version: 3, settings:settingsFor(settings), scoreVersion: SCORE_VERSION, phase: 'choosing', used: [], candidates: [], answer: null, hints: [], stage: 1, deadline: null, hintOutcome: null, result: null, guesses: [] });
 
 export function createGame({model, vectorData, dictionary, curated, nounWords, englishTerms, englishData, senseContext, usageData, previous, onSave = () => {}, randomInt = randomIndex, now = Date.now}) {
   if (vectorData.length !== model.words.length * model.dimension) throw Error('벡터 파일 크기 오류');
@@ -23,12 +40,13 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, e
   const candidateWords = [...new Set([...model.nouns, ...(curated || model.nouns)])].filter(word => lookup.has(word) || lexicon.has(word));
   const nouns = new Set([...(nounWords || []), ...candidateWords]);
   let state = previous?.version === 3 ? structuredClone(previous) : { ...empty(), used: previous?.used || [] };
+  state.settings = settingsFor(state.settings);
   if (previous?.version === 2 && previous.answer) {
     state.answer = previous.answer;
     state.hints = (previous.hints || []).filter(hint => hint.word !== previous.answer).map(hint => ({...hint, stage:1, automatic:false}));
     state.phase = state.hints.some(hint => hint.score >= END_SCORE) ? 'guessing' : 'playing';
     state.hintOutcome = state.phase === 'guessing' ? 'threshold' : null;
-    state.deadline = now() + (state.phase === 'guessing' ? GUESS_TIME : HINT_TIME);
+    state.deadline = now() + 1000 * (state.phase === 'guessing' ? state.settings.guessSeconds : state.settings.hintSeconds);
   } else if (previous?.version === 2 && previous.phase === 'choosing') state.candidates = previous.candidates || [];
   function save(next) { onSave(next); state = next; }
   function shuffle(values) {
@@ -44,7 +62,7 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, e
     const fresh = unused.filter(word => !s.candidates.includes(word));
     s.candidates = shuffle(fresh.length >= 5 ? fresh : unused).slice(0, 5);
   }
-  function beginTurn(s) { const used = s.used; Object.assign(s, empty(), {used}); draw(s); }
+  function beginTurn(s) { const used = s.used; Object.assign(s, empty(s.settings), {used}); draw(s); }
   if (model && state.phase === 'choosing' && state.candidates.length !== 5) { draw(state); save(state); }
   const vector = word => lookup.get(word) * model.dimension;
   function dot(a, b) { let sum = 0; for (let i = 0; i < model.dimension; i++) sum += vectorData[a + i] * vectorData[b + i]; return Math.max(-1, Math.min(1, sum)); }
@@ -203,7 +221,7 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, e
     if (state.phase === 'playing' && state.hints.some(hint => hint.stage === state.stage && hint.score >= END_SCORE)) {
       state.phase = 'guessing';
       state.hintOutcome = 'threshold';
-      state.deadline = now() + GUESS_TIME;
+      state.deadline = now() + state.settings.guessSeconds * 1000;
     }
     save(state);
   }
@@ -260,11 +278,11 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, e
     return {...best, stage:s.stage, automatic:true};
   }
   function startStage(s, stage) {
-    s.stage = stage; s.phase = 'playing'; s.deadline = now() + HINT_TIME; s.hintOutcome = null;
+    s.stage = stage; s.phase = 'playing'; s.deadline = now() + s.settings.hintSeconds * 1000; s.hintOutcome = null;
   }
   function beginGuess(s, reason) {
     if (reason !== 'threshold') s.hints.push(automaticHint(s));
-    s.phase = 'guessing'; s.hintOutcome = reason; s.deadline = now() + GUESS_TIME;
+    s.phase = 'guessing'; s.hintOutcome = reason; s.deadline = now() + s.settings.guessSeconds * 1000;
   }
   function advanceExpired() {
     if (state.phase !== 'playing' || state.deadline > now()) return false;
@@ -276,11 +294,18 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, e
     if (name === 'tick') { advanceExpired(); return; }
     if (advanceExpired() && name === 'hint') return;
     const s = structuredClone(state);
-    if (name === 'new-game') { Object.assign(s, empty()); beginTurn(s); }
+    if (name === 'new-game') { Object.assign(s, empty(p.settings ? checkedSettings(p.settings) : s.settings)); beginTurn(s); }
     else if (name === 'next' && s.phase === 'finished') { beginTurn(s); }
-    else if (name === 'draw' && s.phase === 'choosing') { draw(s); }
+    else if (name === 'draw' && s.phase === 'choosing') { if (p.settings) s.settings = checkedSettings(p.settings); draw(s); }
+    else if (name === 'settings' && s.phase === 'choosing') {
+      if (p.mode === 'broadcast') s.settings = {...BROADCAST_TIMES};
+      else if (p.mode === 'school') s.settings = {...SCHOOL_TIMES};
+      else if (p.mode === 'custom') s.settings = checkedSettings(p);
+      else throw Error('진행 모드를 확인해 주세요.');
+    }
     else if (name === 'choose' && s.phase === 'choosing') {
       const word = clean(p.word); requireModel();
+      if (p.settings) s.settings = checkedSettings(p.settings);
       if (!validNoun(word)) throw Error('사전에 등록된 한글 명사형 정답을 입력해 주세요.');
       if (s.used.includes(word)) throw Error('이미 사용한 정답입니다. 다른 단어를 선택해 주세요.');
       s.answer = word; s.used.push(word); s.candidates = []; startStage(s, 1);
@@ -312,11 +337,11 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, e
   }
   function view() {
     advanceExpired();
-    const {phase,candidates,answer,hints,used,stage,deadline,hintOutcome,result,guesses} = state;
+    const {phase,candidates,answer,hints,used,stage,deadline,hintOutcome,result,guesses,settings} = state;
     const current = hints.filter(hint => hint.stage === stage);
     const submitted = current.filter(hint => !hint.automatic).length;
     const best = current.length ? Math.max(...current.map(h => h.score)) : null;
-    return {phase,candidates,answer,hints,stage,deadline,hintOutcome,result,guesses, usedCount:used.length, limit:HINT_LIMIT, submitted, endScore:END_SCORE, best, remainingHints:phase === 'playing' ? HINT_LIMIT-submitted : 0, remainingMs:deadline ? Math.max(0, deadline-now()) : 0, model:{count:model.count,nouns:candidateWords.length,scoreVersion:SCORE_VERSION,lexicon:lexicon.metadata}};
+    return {phase,candidates,answer,hints,stage,deadline,hintOutcome,result,guesses,settings:{...settings,mode:modeFor(settings)}, usedCount:used.length, limit:HINT_LIMIT, submitted, endScore:END_SCORE, best, remainingHints:phase === 'playing' ? HINT_LIMIT-submitted : 0, remainingMs:deadline ? Math.max(0, deadline-now()) : 0, model:{count:model.count,nouns:candidateWords.length,scoreVersion:SCORE_VERSION,lexicon:lexicon.metadata}};
   }
   
   return { action, view, evaluate, snapshot: () => structuredClone(state) };
