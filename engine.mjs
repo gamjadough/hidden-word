@@ -1,13 +1,16 @@
+import { calibrate } from './calibration.mjs';
+import { createEnglishSemantics } from './semantic-core.mjs';
 import { createLexicon } from './lexicon-core.mjs';
 
 const clean = value => String(value ?? '').trim().normalize('NFC');
 const HINT_LIMIT = 10, END_SCORE = 95, MAX_STAGES = 3;
 const HINT_TIME = 15 * 60 * 1000, GUESS_TIME = 5 * 60 * 1000;
-const SCORE_VERSION = 3;
+const SCORE_VERSION = 4;
 const empty = () => ({ version: 3, scoreVersion: SCORE_VERSION, phase: 'choosing', used: [], candidates: [], answer: null, hints: [], stage: 1, deadline: null, hintOutcome: null, result: null, guesses: [] });
 
-export function createGame({model, vectorData, dictionary, curated, nounWords, previous, onSave = () => {}, randomInt = randomIndex, now = Date.now}) {
+export function createGame({model, vectorData, dictionary, curated, nounWords, englishTerms, englishData, previous, onSave = () => {}, randomInt = randomIndex, now = Date.now}) {
   if (vectorData.length !== model.words.length * model.dimension) throw Error('벡터 파일 크기 오류');
+  const english = createEnglishSemantics(englishTerms, englishData);
   const lookup = new Map(model.words.map((word,index) => [word,index]));
   const lexicon = createLexicon(dictionary, word => {
     const index = lookup.get(word);
@@ -96,6 +99,31 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, p
     const offset = vector(word);
     return vectorData.subarray(offset, offset + model.dimension);
   }
+  const composed = new Map();
+  function derivedEmbedding(word) {
+    if (composed.has(word)) return composed.get(word);
+    let result = null;
+    // A noun form sometimes falls outside the frequency-limited fastText file.
+    // Reuse a real inflected vector, or compose two recognized noun vectors.
+    for (const [ending, replacement] of [['함','한'],['됨','된'],['음','은'],['기','다']]) {
+      if (!word.endsWith(ending) || word.length < 3) continue;
+      const form = word.slice(0,-ending.length)+replacement;
+      if (lookup.has(form)) {result = embeddingFor(form); break;}
+    }
+    if (!result && word.length >= 4 && word.length <= 12 && /^[가-힣]+$/.test(word)) {
+      for (let i=2;i<=word.length-2;i++) {
+        const left=word.slice(0,i), right=word.slice(i);
+        if (!nouns.has(left)||!nouns.has(right)||!lookup.has(left)||!lookup.has(right)) continue;
+        const a=embeddingFor(left), b=embeddingFor(right), vector=new Float64Array(model.dimension);
+        for(let n=0;n<vector.length;n++) vector[n]=(a[n]+b[n])/2;
+        const norm=Math.hypot(...vector);
+        if (norm) {for(let n=0;n<vector.length;n++) vector[n]/=norm;result=vector;break;}
+      }
+    }
+    if(composed.size>=256)composed.delete(composed.keys().next().value);
+    composed.set(word,result);
+    return result;
+  }
   function proxyRank(embedding, cosine) {
     let rank = 1;
     for (let offset = 0; offset < vectorData.length; offset += model.dimension) {
@@ -107,39 +135,47 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, p
   }
   function definitionContext(answer, hint) {
     const knownAnswer = lookup.has(answer), knownHint = lookup.has(hint);
-    const first = knownAnswer ? [embeddingFor(answer)] : lexicon.meaningVectors(answer);
-    const second = knownHint ? [embeddingFor(hint)] : lexicon.meaningVectors(hint);
+    const first = knownAnswer ? [embeddingFor(answer)] : [...lexicon.meaningVectors(answer), derivedEmbedding(answer)].filter(Boolean);
+    const second = knownHint ? [embeddingFor(hint)] : [...lexicon.meaningVectors(hint), derivedEmbedding(hint)].filter(Boolean);
     let best = -1, aVector, bVector;
     for (const a of first) for (const b of second) {
       const cosine = embeddingCosine(a, b);
       if (cosine > best) { best = cosine; aVector = a; bVector = b; }
     }
-    if (!aVector || !bVector || best <= 0) return 0;
+    if (!aVector || !bVector || best <= 0) return {base:0, cosine:0, rankA:model.words.length, rankB:model.words.length};
     const rankA = knownAnswer ? rankFor(answer, best) : proxyRank(aVector, best);
     const rankB = knownHint ? rankFor(hint, best) : proxyRank(bVector, best);
-    return Math.min(94.9, scoreFromRank(Math.sqrt(rankA * rankB)));
+    return {base:Math.min(94.9, scoreFromRank(Math.sqrt(rankA * rankB))), cosine:best, rankA, rankB};
   }
-  function knownWord(word) { return lookup.has(word) || lexicon.has(word); }
+  function knownWord(word) { return lookup.has(word) || lexicon.has(word) || Boolean(derivedEmbedding(word)); }
   function validNoun(word) {
-    return /^[가-힣]+$/.test(word) && knownWord(word) && (nouns.has(word) || /(?:함|움|음|됨|하기|되기|기)$/.test(word));
+    return /^[가-힣]+$/.test(word) && knownWord(word) && (nouns.has(word) || /(?:함|움|음|됨|하기|되기|기)$/.test(word) || Boolean(derivedEmbedding(word)));
   }
-  function compare(answer, hint) {
+  function evaluate(answer, hint) {
     requireModel();
     if (!knownWord(hint)) throw Error('사전에 없는 단어입니다. 다른 단어로 입력해 주세요.');
     if (!knownWord(answer)) throw Error('정답 단어를 사전에서 찾을 수 없습니다.');
-    if (answer === hint) return 100;
+    if (answer === hint) return {score:100,base:100,cosine:1,rankA:1,rankB:1};
     if (answer > hint) [answer, hint] = [hint, answer];
-    let base;
+    let context;
     if (lookup.has(answer) && lookup.has(hint)) {
       const cosine = dot(vector(answer), vector(hint));
-      const rank = Math.sqrt(rankFor(answer, cosine) * rankFor(hint, cosine));
-      base = scoreFromRank(rank);
-    } else base = definitionContext(answer, hint);
-    return lexicon.compare(answer, hint, base);
+      const rankA = rankFor(answer, cosine), rankB = rankFor(hint, cosine);
+      context = {base:scoreFromRank(Math.sqrt(rankA * rankB)), cosine, rankA, rankB};
+    } else context = definitionContext(answer, hint);
+    const analysis = {...context,...lexicon.analyze(answer, hint, context.base),
+      bothVectors:lookup.has(answer)&&lookup.has(hint), ...english(answer,hint)};
+    return {...analysis, uncalibratedScore:analysis.score, score:calibrate(analysis)};
   }
+  function compare(answer,hint) {return evaluate(answer,hint).score;}
   if (model && state.scoreVersion !== SCORE_VERSION) {
     state.hints = state.hints.map(hint => ({ ...hint, score: compare(state.answer, hint.word) }));
     state.scoreVersion = SCORE_VERSION;
+    if (state.phase === 'playing' && state.hints.some(hint => hint.stage === state.stage && hint.score >= END_SCORE)) {
+      state.phase = 'guessing';
+      state.hintOutcome = 'threshold';
+      state.deadline = now() + GUESS_TIME;
+    }
     save(state);
   }
   if (previous?.version === 2) save(state);
@@ -148,10 +184,12 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, p
   function automaticHint(s) {
     const answer = s.answer;
     const excluded = new Set([answer, ...s.hints.map(hint => hint.word)]);
+    const everyday = new Set(candidateWords);
+    const useful = word => everyday.has(word) || (word.length > 1 && Boolean(englishTerms?.[word]));
     const close = [];
     if (lookup.has(answer)) {
       for (const word of model.words) {
-        if (!nouns.has(word) || excluded.has(word)) continue;
+        if (!nouns.has(word) || excluded.has(word) || !useful(word)) continue;
         close.push([word, dot(vector(answer), vector(word))]);
       }
     } else {
@@ -162,34 +200,31 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, p
       }
     }
     close.sort((a, b) => b[1] - a[1]);
-    const pool = [...new Set([
-      ...(lookup.has(answer) ? candidateWords : []),
-      ...close.slice(0, 48).map(([word]) => word),
-      ...lexicon.relatedWords(answer)
-    ])].filter(word => validNoun(word) && !excluded.has(word));
-    if (!pool.length) {
-      const first = candidateWords.find(word => !excluded.has(word));
-      if (first) pool.push(first);
-    }
-    // For a known vector, the answer-side rank gives an upper bound on the
-    // mutual-rank score (the other direction cannot be better than rank 1).
-    // Evaluate the strongest bounds first, stopping only when no remaining
-    // candidate can surpass the best actual score.
-    const candidates = pool.map(word => {
+    // Score a fixed, reproducible shortlist with the full calibrated model.
+    // The old lexical upper bound no longer bounds the calibrated score.
+    const eligible = candidateWords.filter(word => !excluded.has(word));
+    const semantic = eligible.map(word => ({word, similarity:english(answer,word).englishMax}))
+      .sort((a,b) => b.similarity-a.similarity || (a.word < b.word ? -1 : 1));
+    const lexical = eligible.map(word => {
       let upper = 94.9;
       if (lookup.has(answer) && lookup.has(word)) {
-        const cosine = dot(vector(answer), vector(word));
-        upper = scoreFromRank(Math.sqrt(rankFor(answer, cosine)));
+        upper = scoreFromRank(Math.sqrt(rankFor(answer, dot(vector(answer), vector(word)))));
       }
-      return {word, upper: lexicon.compare(answer, word, upper)};
-    }).sort((a,b) => b.upper - a.upper || (a.word < b.word ? -1 : 1));
+      return {word, upper:lexicon.compare(answer,word,upper)};
+    }).sort((a,b) => b.upper-a.upper || (a.word < b.word ? -1 : 1));
+    const pool = [...new Set([
+      ...close.slice(0,48).map(([word]) => word),
+      ...semantic.slice(0,32).map(({word}) => word),
+      ...lexical.slice(0,32).map(({word}) => word),
+      ...lexicon.relatedWords(answer)
+    ])].filter(word => validNoun(word) && !excluded.has(word) && useful(word));
+    if (!pool.length && eligible.length) pool.push(eligible[0]);
     let best = null;
-    for (const candidate of candidates) {
-      if (best && candidate.upper < best.score) break;
-      const key = `${answer}\u0000${candidate.word}`;
+    for (const word of pool) {
+      const key = `${answer}\u0000${word}`;
       let score = fallbackCache.get(key);
-      if (score === undefined) { score = compare(answer, candidate.word); fallbackCache.set(key, score); }
-      if (!best || score > best.score || (score === best.score && candidate.word < best.word)) best = {word:candidate.word, score};
+      if (score === undefined) { score = compare(answer, word); fallbackCache.set(key, score); }
+      if (!best || score > best.score || (score === best.score && word < best.word)) best = {word, score};
     }
     if (!best) throw Error('자동 힌트 후보를 찾을 수 없습니다.');
     return {...best, stage:s.stage, automatic:true};
@@ -254,7 +289,7 @@ export function createGame({model, vectorData, dictionary, curated, nounWords, p
     return {phase,candidates,answer,hints,stage,deadline,hintOutcome,result,guesses, usedCount:used.length, limit:HINT_LIMIT, submitted, endScore:END_SCORE, best, remainingHints:phase === 'playing' ? HINT_LIMIT-submitted : 0, remainingMs:deadline ? Math.max(0, deadline-now()) : 0, model:{count:model.count,nouns:candidateWords.length,scoreVersion:SCORE_VERSION,lexicon:lexicon.metadata}};
   }
   
-  return { action, view, snapshot: () => structuredClone(state) };
+  return { action, view, evaluate, snapshot: () => structuredClone(state) };
 }
 
 function randomIndex(max) {

@@ -23,9 +23,11 @@ try {
   const vectorData = new Float32Array(bin.buffer, bin.byteOffset, bin.length / 4);
   const dictionary = JSON.parse(readFileSync(join(data, 'lexicon.json'), 'utf8'));
   const nounWords = JSON.parse(gunzipSync(readFileSync(join(data, 'noun-index.json.gz'))).toString('utf8'));
+  const englishTerms = JSON.parse(gunzipSync(readFileSync(join(data, 'english-terms.json.gz'))));
+  const englishData = new Int8Array(gunzipSync(readFileSync(join(data, 'numberbatch.bin.gz'))));
   const curated = existsSync(join(data, 'nouns.txt')) ? readFileSync(join(data, 'nouns.txt'), 'utf8').trim().split(/\s+/) : model.nouns;
   const previous = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : null;
-  game = createGame({model, vectorData, dictionary, curated, nounWords, previous, randomInt, onSave(next) {
+  game = createGame({model, vectorData, dictionary, curated, nounWords, englishTerms, englishData, previous, randomInt, onSave(next) {
     writeFileSync(statePath + '.tmp', JSON.stringify(next));
     renameSync(statePath + '.tmp', statePath);
   }});

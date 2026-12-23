@@ -91,22 +91,23 @@ export function createLexicon(data, vectorFor) {
     return 78 + 15 * context;
   }
 
-  function compare(aWord, bWord, base) {
+  function analyze(aWord, bWord, base) {
     const aSenses = sensesFor(aWord), bSenses = sensesFor(bWord);
     const aIds = new Set(aSenses.map(sense => sense[0]));
     const bIds = new Set(bSenses.map(sense => sense[0]));
-    let score = base, evidence = 0;
+    let score = base, evidence = 0, directScore = 0, hierarchyScore = 0, definitionScore = 0, meanCosine = 0, termOverlap = 0, crossCosine = 0, termCosine = 0;
     function inspectDirect(senses, otherWord, otherIds, origin) {
       for (const [, , , links] of senses) {
         for (const [type, targetId, targetWord] of links) {
           if (!otherIds.has(targetId) && targetWord !== otherWord) continue;
           const parentWord = type === 'h' ? otherWord : origin;
-          score = Math.max(score, relationScore(type, base, parentWord));
+          directScore = Math.max(directScore, relationScore(type, base, parentWord));
         }
       }
     }
     inspectDirect(aSenses, bWord, bIds, aWord);
     inspectDirect(bSenses, aWord, aIds, bWord);
+    score = Math.max(score, directScore);
 
     const aParents = new Set(aSenses.flatMap(sense => [...(parents.get(sense[0]) || [])]));
     const bParents = new Set(bSenses.flatMap(sense => [...(parents.get(sense[0]) || [])]));
@@ -117,7 +118,7 @@ export function createLexicon(data, vectorFor) {
       const sharedScore = genericGenus.has(parentNames.get(parent))
         ? 54 + 20 * base / 100 + 5 * specific
         : 82 + 6 * specific + 6.5 * base / 100;
-      score = Math.max(score, Math.min(94.8, sharedScore));
+      hierarchyScore = Math.max(hierarchyScore, Math.min(94.8, sharedScore));
     }
     function reachesAncestor(initial, targets) {
       let level = initial;
@@ -133,39 +134,56 @@ export function createLexicon(data, vectorFor) {
       return null;
     }
     const distance = reachesAncestor(aParents, bIds) || reachesAncestor(bParents, aIds);
-    if (distance) score = Math.max(score, Math.min(94.8, 86 + 6 * base / 100 - (distance - 2) * 2));
+    if (distance) hierarchyScore = Math.max(hierarchyScore, Math.min(94.8, 86 + 6 * base / 100 - (distance - 2) * 2));
+    score = Math.max(score, hierarchyScore);
 
     // Meanings are compared sense by sense. A high score can come from a
     // legitimate secondary meaning, but a generic common parent cannot end play.
+    const rawA = vectorFor(aWord), rawB = vectorFor(bWord);
     for (const a of aSenses) {
       const aFeature = features(a);
+      crossCosine = Math.max(crossCosine, vectorCosine(aFeature.embedding, rawB));
+      for (const term of aFeature.weighted.keys()) if (weight(term)>=5) termCosine = Math.max(termCosine, vectorCosine(vectorFor(term), rawB));
       for (const b of bSenses) {
         const bFeature = features(b);
+        meanCosine = Math.max(meanCosine, vectorCosine(aFeature.embedding, bFeature.embedding));
+        termOverlap = Math.max(termOverlap, overlap(aFeature, bFeature));
         const meaning = definitionEvidence(aFeature, bFeature, base);
         evidence = Math.max(evidence, meaning.evidence);
         const meaningScore = 94.8 * meaning.evidence ** 0.85;
-        score = Math.max(score, base + Math.max(0, meaningScore - base) * meaning.reliability);
+        definitionScore = Math.max(definitionScore, base + Math.max(0, meaningScore - base) * meaning.reliability);
       }
     }
+    for (const b of bSenses) {
+      const feature = features(b);
+      crossCosine = Math.max(crossCosine, vectorCosine(rawA, feature.embedding));
+      for (const term of feature.weighted.keys()) if (weight(term)>=5) termCosine = Math.max(termCosine, vectorCosine(rawA, vectorFor(term)));
+    }
+    score = Math.max(score, definitionScore);
     const aMentions = aSenses.some(sense => sense[1].includes(bWord));
     const bMentions = bSenses.some(sense => sense[1].includes(aWord));
+    let mentionScore = 0;
     if (aMentions && bMentions && !genericGenus.has(aWord) && !genericGenus.has(bWord)) {
-      score = Math.max(score, 94 + 2.5 * base / 100 + (specificity(aWord) + specificity(bWord)) / 2);
+      mentionScore = Math.max(mentionScore, 94 + 2.5 * base / 100 + (specificity(aWord) + specificity(bWord)) / 2);
     }
     function inspectDefinition(senses, otherWord) {
       for (const [, terms, genus] of senses) {
         if (!terms.includes(otherWord) && genus !== otherWord) continue;
         if (genus === otherWord && !genericGenus.has(otherWord)) {
-          score = Math.max(score, 93.5 + 3 * base / 100 + specificity(otherWord));
+          mentionScore = Math.max(mentionScore, 93.5 + 3 * base / 100 + specificity(otherWord));
         } else if (!genericGenus.has(otherWord)) {
-          score = Math.max(score, 75 + 7 * Math.max(base / 100, evidence) + 2 * specificity(otherWord));
+          mentionScore = Math.max(mentionScore, 75 + 7 * Math.max(base / 100, evidence) + 2 * specificity(otherWord));
         }
       }
     }
     inspectDefinition(aSenses, bWord);
     inspectDefinition(bSenses, aWord);
-    return Math.max(0, Math.min(99.9, Math.round(score * 10) / 10));
+    score = Math.max(score, mentionScore);
+    const contains = Number(aWord.length>1 && (bWord.startsWith(aWord) || bWord.endsWith(aWord)) || bWord.length>1 && (aWord.startsWith(bWord) || aWord.endsWith(bWord)));
+    const compound = Number(has(aWord+bWord)||has(bWord+aWord));
+    return {score: Math.max(0, Math.min(99.9, Math.round(score * 10) / 10)), directScore, hierarchyScore, definitionScore, mentionScore, meanCosine, termOverlap, crossCosine, termCosine, evidence, contains, compound, sensesA:aSenses.length, sensesB:bSenses.length};
   }
+  function compare(aWord,bWord,base) {return analyze(aWord,bWord,base).score;}
 
   function meaningVectors(word) {
     return sensesFor(word).map(sense => features(sense).embedding).filter(Boolean);
@@ -178,5 +196,5 @@ export function createLexicon(data, vectorFor) {
     }
     return [...result];
   }
-  return { has, compare, meaningVectors, relatedWords, metadata: { words: Object.keys(entries).length, senses: senseCount, relations: Object.values(data.relationCounts).reduce((a, b) => a + b, 0), relationCounts: data.relationCounts } };
+  return { has, compare, analyze, meaningVectors, relatedWords, metadata: { words: Object.keys(entries).length, senses: senseCount, relations: Object.values(data.relationCounts).reduce((a, b) => a + b, 0), relationCounts: data.relationCounts } };
 }

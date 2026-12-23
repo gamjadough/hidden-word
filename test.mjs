@@ -9,8 +9,10 @@ const binary = gunzipSync(read('vectors.bin.gz'));
 const vectorData = new Float32Array(binary.buffer, binary.byteOffset, binary.length/4);
 const dictionary = JSON.parse(gunzipSync(read('lexicon.json.gz')));
 const nounWords = JSON.parse(gunzipSync(read('noun-index.json.gz')));
+const englishTerms = JSON.parse(gunzipSync(read('english-terms.json.gz')));
+const englishData = new Int8Array(gunzipSync(read('numberbatch.bin.gz')));
 let time = 1_000_000;
-const create = previous => createGame({model, vectorData, dictionary, nounWords, curated:read('nouns.txt').toString().trim().split(/\s+/), now:()=>time, previous});
+const create = previous => createGame({model, vectorData, dictionary, nounWords, englishTerms, englishData, curated:read('nouns.txt').toString().trim().split(/\s+/), now:()=>time, previous});
 let game = create();
 const run = (action, payload={}) => {game.action(action,payload);return game.view();};
 const hint = word => run('hint',{word});
@@ -21,9 +23,9 @@ assert.equal(state.phase,'choosing'); assert.equal(new Set(state.candidates).siz
 assert.throws(()=>choose('ㄱㄱㄱ'));
 state = choose('사과'); assert.equal(state.remainingHints,10); assert.equal(state.remainingMs,900000);
 assert.throws(()=>hint('사과')); assert.throws(()=>hint('ㅁㅁㅁ'));
-state = hint('바나나'); assert.equal(state.hints[0].score,92.8); assert.equal(state.phase,'playing');
+state = hint('바나나'); assert.equal(state.hints[0].score,94.5); assert.equal(state.phase,'playing');
 assert.throws(()=>hint('바나나'));
-state = hint('과일'); assert.equal(state.hints[1].score,97); assert.equal(state.phase,'guessing'); assert.equal(state.remainingMs,300000);
+state = hint('과일'); assert.equal(state.hints[1].score,95); assert.equal(state.phase,'guessing'); assert.equal(state.remainingMs,300000);
 state = run('guess',{word:'배'}); assert.equal(state.guesses[0].correct,false); assert.equal(state.phase,'guessing');
 state = run('guess-result',{correct:false}); assert.equal(state.stage,2); assert.equal(state.phase,'playing'); assert.equal(state.remainingHints,10);
 assert.throws(()=>hint('과일')); assert.equal(hint('컴퓨터').remainingHints,9);
@@ -43,8 +45,30 @@ assert.equal(state.phase,'guessing'); assert.equal(state.hintOutcome,'limit'); a
 console.log('10개 종료 자동 힌트:',state.hints.at(-1));
 state=run('guess-result',{correct:false}); assert.equal(state.phase,'finished'); assert.equal(state.result,'hidden');
 state=run('next'); assert.equal(state.phase,'choosing'); assert(!state.candidates.includes('사과')); assert.throws(()=>choose('사과'));
-state=choose('우비'); state=hint('우산'); assert.equal(state.hints[0].score,97.3); assert.equal(state.phase,'guessing');
+state=choose('우비'); state=hint('우산'); assert.equal(state.hints[0].score,96); assert.equal(state.phase,'guessing');
 state=run('guess',{word:'우비'}); assert.equal(state.phase,'finished'); assert.equal(state.result,'correct'); assert(state.guesses.at(-1).correct);
-state=run('next'); state=choose('수도'); state=hint('도시'); assert.equal(state.hints[0].score,95.4); assert.equal(state.phase,'guessing');
+state=run('next'); state=choose('수도'); state=hint('도시'); assert.equal(state.hints[0].score,96.2); assert.equal(state.phase,'guessing');
 state=run('guess-result',{correct:true}); assert.equal(state.result,'correct');
 console.log('PASS: 방송 규칙 10개 / 15분 / 95% / 자동 힌트 / 5분 유추 / 최대 3차, 원래 유사도와 상태 복구');
+
+// Every published pair is graded by the same model and is included in the report.
+const samples=JSON.parse(readFileSync(new URL('./broadcast-samples.json',import.meta.url)));
+let count=0,absoluteError=0,thresholdMatches=0;
+for (const section of ['practice','round1','round2']) {
+  for (const [answer,hints] of Object.entries(samples[section])) {
+    for (const [word,target] of Object.entries(hints)) {
+      const score=game.evaluate(answer,word).score;
+      assert.equal(game.evaluate(word,answer).score,score);
+      assert(score>=0 && score<100);
+      count++;
+      absoluteError+=Math.abs(target-score);
+      thresholdMatches+=Number((target>=95)===(score>=95));
+    }
+  }
+}
+assert.equal(count,74);
+assert(absoluteError/count<=11);
+assert(thresholdMatches>=60);
+assert.equal(game.evaluate('사과','사과').score,100);
+assert.throws(()=>game.evaluate('사과','ㄱㄱㄱ'));
+console.log('PASS: 방송 74개 조합 평균 절대 오차', (absoluteError/count).toFixed(2), '95% 판정', thresholdMatches+'/'+count);
